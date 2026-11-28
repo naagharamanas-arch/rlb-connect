@@ -31,7 +31,7 @@
 | R2 | Multi-membership refactor breaks existing single-account users | Med | High | Expand/contract; dual-read with equality tests; staged flags |
 | R3 | Agency access creeps beyond intent (implicit grants, stale assignments) | Med | High | explicit grants, expiry, cap, live link check, client-visible access list, audit |
 | R4 | One leaked `ENCRYPTION_KEY` exposes every tenant's WhatsApp token and AI key | Low–Med | **Critical** | key versioning → envelope encryption; admin-only column reads; secret manager |
-| R5 | Meta platform constraints (Tech Provider, template/pricing changes, `v21.0` aging) | High | Med | start verification early; central API-version constant; contract tests |
+| R5 | Meta platform constraints (Tech Provider, template/pricing changes, Graph version aging: now v25.0, expires 2028-07-29) | High | Med | start verification early; central API-version constant; contract tests |
 | R6 | Billing bugs lock out paying customers / allow abuse | Med | High | server-side entitlement checks, idempotent provider webhooks, grace period, manual override |
 | R7 | Legal exposure: privacy promises or compliance claims not backed by practice | Med | High | no claims without confirmation; counsel review; processor/controller roles defined before launch |
 | R8 | Upstream drift: deep rebrand/refactor makes merging WACRM updates hard | High | Med | decide D-upstream (merge vs fork); keep upstream-touching edits small; track upstream issues |
