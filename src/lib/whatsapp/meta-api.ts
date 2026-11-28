@@ -22,18 +22,19 @@ const ti = getT('Validation.interactive')
  * source of truth: import `META_API_BASE` instead of declaring a version
  * anywhere else (a guard test fails the build if a second literal appears).
  *
- * Version policy (checked against Meta's published Graph API version table):
- *   v21.0 was released 2024-10-02 and is available until 2027-01-21. After a
- *   version is removed Meta defaults calls to the next usable one rather than
- *   failing, so this is a planned upgrade, not an outage — but it should be
- *   done before that date, deliberately, not by fallback. Moving is a ONE-LINE
- *   change here once the Cloud API calls below have been smoke-tested against
- *   the newer version on a Meta test number. Review the WhatsApp Cloud API
- *   changelog entries for v22–v26 first (template category handling,
- *   messaging-limit semantics, status-webhook payload and media-retention
- *   changes).
+ * Version policy (Meta's published Graph API versions table, read 2026-11-29):
+ *   v25.0 was released 2026-02-18 and is available until 2028-07-29.
+ *   v26.0 (released 2026-07-29) is newer; we deliberately target v25.0.
+ *   Next review: move to a newer version deliberately BEFORE the v25.0 expiry
+ *   (after a version is removed Meta defaults calls to the next usable one
+ *   rather than failing, so it is a planned upgrade, not an outage).
+ *   Moving is a ONE-LINE change here, but smoke-test the Cloud API calls on a
+ *   Meta test number first and read the WhatsApp Business Platform changelog
+ *   (template category handling, messaging-limit semantics, status-webhook
+ *   payloads, media retention). Note: from v24.0 the messaging-limit field
+ *   returns the business PORTFOLIO's limit, not the number's.
  */
-export const META_API_VERSION = 'v21.0'
+export const META_API_VERSION = 'v25.0'
 export const META_API_BASE = `https://graph.facebook.com/${META_API_VERSION}`
 
 export interface MetaSendResult {
