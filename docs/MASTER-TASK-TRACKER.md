@@ -43,7 +43,8 @@ Existing architecture docs (01–07) are preserved unchanged; this file only tra
 | ID | Task | Status | Notes |
 |---|---|---|---|
 | R1 | Push `781401a` (webhook hardening) | PENDING | Needs owner approval; deploy to staging after P1.6 |
-| R2 | Graph API v21.0 → v23/v24 | PENDING | After Meta test-number smoke test |
+| R2 | Graph API v21.0 → v25.0 | IN REVIEW (draft PR, branch `chore/graph-api-v25`) | One-constant change. Needs a staging smoke test (send, template sync, `/health` messaging limit, `phone_numbers`) before prod. Merge before PR #7. v25.0 expires 2028-07-29; v26.0 exists. |
+| R2b | Verify `handleStatusUpdate` handles the new `played` status (voice messages) vs the `messages.status` CHECK (`sending, sent, delivered, read, failed`) | PENDING | Meta added `played` (Nov 2025). Not verified; unrelated to the version bump. |
 | R3 | Legal pages live (Privacy/Terms/Data Deletion) | BLOCKED | Drafts on HOLD; GSTIN unchecked; required for App Review |
 
 ## Phase 3 — Multi-number and onboarding (see docs 06, 07)

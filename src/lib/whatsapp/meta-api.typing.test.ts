@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { sendTypingIndicator } from './meta-api'
+import { META_API_BASE, sendTypingIndicator } from './meta-api'
 
 /**
  * Meta's typing indicator is a field on the read-status update: one
@@ -34,7 +34,7 @@ afterEach(() => {
 describe('sendTypingIndicator', () => {
   it('posts the read-status + typing_indicator envelope for the inbound wamid', async () => {
     await sendTypingIndicator({ ...BASE, messageId: 'wamid.inbound-1' })
-    expect(capturedUrl).toBe('https://graph.facebook.com/v21.0/pn-1/messages')
+    expect(capturedUrl).toBe(`${META_API_BASE}/pn-1/messages`)
     expect(capturedInit?.method).toBe('POST')
     expect(capturedInit?.headers).toMatchObject({
       Authorization: 'Bearer tok',
