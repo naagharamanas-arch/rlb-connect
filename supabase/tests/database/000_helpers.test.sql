@@ -326,7 +326,10 @@ insert into tests.role_expect (tbl, op, min_rank) values
 -- ---- helpers over the classification ----------------------------------------
 create function tests.touch_col(p_tbl text) returns text
 language sql stable as $$
+  -- whatsapp_config: UPDATE is column-level since 071 (the first column, `id`, is not
+  -- writable by authenticated); mirror_inbound_media is, and a no-op assignment is safe.
   select case when p_tbl = 'notifications' then 'read_at'
+         when p_tbl = 'whatsapp_config' then 'mirror_inbound_media'
          else (select column_name::text from information_schema.columns
                where table_schema = 'public' and table_name = p_tbl
                  -- an `identity always` / generated column cannot be set by an UPDATE (428C9),
@@ -371,7 +374,12 @@ begin
   where table_schema = 'public' and table_name = p_tbl
     and is_generated <> 'ALWAYS'
     and not (is_identity = 'YES' and identity_generation = 'ALWAYS')
-    and column_name <> 'id';
+    and column_name <> 'id'
+    -- INSERT is column-level on whatsapp_config since 071: name only columns authenticated may
+    -- insert, so the probe reaches RLS instead of stopping at a column privilege. A table where
+    -- authenticated has no INSERT privilege at all keeps every column (it must still fail 42501).
+    and (not has_any_column_privilege('authenticated', format('public.%I', p_tbl)::regclass, 'INSERT')
+         or has_column_privilege('authenticated', format('public.%I', p_tbl)::regclass, column_name::text, 'INSERT'));
   j := j - 'id';
   return format('insert into public.%I (%s) select %s from jsonb_populate_record(null::public.%I, %L::jsonb)',
                 p_tbl, cols, cols, p_tbl, j::text);

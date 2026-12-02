@@ -127,4 +127,9 @@ jobs:
           # re-applying 061 over legacy grants revokes that grant (same reason as 065/067).
           # 070 is idempotent (IF NOT EXISTS / DROP POLICY IF EXISTS / REVOKE+GRANT).
           bash supabase/ci/apply-sql.sh supabase/migrations/070_whatsapp_signup_sessions.sql
+          # 071 revokes the table-level INSERT/UPDATE on whatsapp_config and grants explicit
+          # columns back, plus SELECT on the new non-secret columns; re-applying 061 (table-wide
+          # grants) and 063 (SELECT column list) over legacy grants undoes that (same reason as
+          # 065/067/070). 071 is idempotent (ADD COLUMN IF NOT EXISTS / guarded CHECKs / REVOKE+GRANT).
+          bash supabase/ci/apply-sql.sh supabase/migrations/071_whatsapp_config_es_columns.sql
           supabase test db --local
