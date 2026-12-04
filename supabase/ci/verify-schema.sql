@@ -163,6 +163,26 @@ BEGIN
     RAISE EXCEPTION 'anon can execute dashboard_overview — migration 059 grants are wrong';
   END IF;
 
+  -- 071 (Embedded Signup columns). Every statement there is IF NOT EXISTS / guarded, and
+  -- the grant rework is easy to no-op: assert the columns, the secret and the write lockdown.
+  IF (
+    SELECT COUNT(*) FROM information_schema.columns
+    WHERE table_schema = 'public' AND table_name = 'whatsapp_config'
+      AND column_name IN ('connection_method', 'coexistence', 'connection_status', 'token_kind',
+                          'token_expires_at', 'connected_by', 'two_step_pin')
+  ) <> 7 THEN
+    RAISE EXCEPTION 'whatsapp_config ES columns are missing — migration 071 did not apply';
+  END IF;
+  IF has_column_privilege('authenticated', 'public.whatsapp_config', 'two_step_pin', 'SELECT')
+     OR has_column_privilege('anon', 'public.whatsapp_config', 'two_step_pin', 'SELECT') THEN
+    RAISE EXCEPTION 'two_step_pin is readable by authenticated/anon — migration 071 grants are wrong';
+  END IF;
+  IF has_table_privilege('authenticated', 'public.whatsapp_config', 'INSERT')
+     OR has_table_privilege('authenticated', 'public.whatsapp_config', 'UPDATE')
+     OR has_column_privilege('authenticated', 'public.whatsapp_config', 'connection_status', 'UPDATE') THEN
+    RAISE EXCEPTION 'authenticated can still write whatsapp_config ES columns — migration 071 revoke did not apply';
+  END IF;
+
   RAISE NOTICE 'schema verification passed';
 END
 $$;
