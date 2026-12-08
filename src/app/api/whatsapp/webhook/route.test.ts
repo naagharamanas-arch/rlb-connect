@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest'
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 
 // Shared, hoisted state the module mocks close over. Reset per test.
 const h = vi.hoisted(() => ({
@@ -51,6 +51,8 @@ const h = vi.hoisted(() => ({
     }[],
     /** How many times the handshake read tenants' verify tokens. */
     verifyQueries: 0,
+    /** Error that query resolves with, if any. */
+    verifyError: null as { message: string } | null,
     /** broadcast_recipients row the status webhook targets. */
     broadcastRecipient: null as { id: string; status: string } | null,
     /** Patches applied to that broadcast_recipients row. */
@@ -92,7 +94,10 @@ vi.mock('@supabase/supabase-js', () => ({
               // GET handshake: select('id, verify_token').not(...)
               not: () => {
                 h.state.verifyQueries++
-                return Promise.resolve({ data: h.state.verifyConfigs, error: null })
+                return Promise.resolve({
+                  data: h.state.verifyError ? null : h.state.verifyConfigs,
+                  error: h.state.verifyError,
+                })
               },
             }),
           }
@@ -407,6 +412,7 @@ beforeEach(() => {
   h.state.whatsappConfigRows = null
   h.state.verifyConfigs = [{ id: 'cfg-1', verify_token: 'enc-token' }]
   h.state.verifyQueries = 0
+  h.state.verifyError = null
   __resetRateLimitForTests()
   h.state.broadcastRecipient = null
   h.state.recipientUpdates = []
@@ -1531,5 +1537,103 @@ describe('webhook verification handshake (GET)', () => {
     // a different client is unaffected
     const other = (await GET(verifyRequest(HANDSHAKE, '198.51.100.10'))) as Response
     expect(other.status).toBe(200)
+  })
+})
+
+describe('webhook verification handshake: deployment token (WA_WEBHOOK_VERIFY_TOKEN)', () => {
+  const ENV = 'WA_WEBHOOK_VERIFY_TOKEN'
+  // Differs from 'plain-token', which every stored row decrypts to here.
+  const GLOBAL = 'deployment-token-3f9a'
+  const WRONG = 'wrong-guess-77c1'
+  const statusOf = (r: unknown) => (r as { init?: { status?: number } }).init?.status
+  const present = (token: string, ip?: string) =>
+    GET(verifyRequest({ ...HANDSHAKE, 'hub.verify_token': token }, ip))
+
+  let logged: unknown[] = []
+
+  beforeEach(() => {
+    logged = []
+    for (const level of ['log', 'info', 'warn', 'error', 'debug'] as const) {
+      vi.spyOn(console, level).mockImplementation((...args: unknown[]) => {
+        logged.push(...args)
+      })
+    }
+    vi.stubEnv(ENV, GLOBAL)
+  })
+
+  afterEach(() => {
+    vi.unstubAllEnvs()
+    vi.restoreAllMocks()
+  })
+
+  const logText = () =>
+    logged
+      .map((a) => (a instanceof Error ? `${a.message} ${a.stack}` : JSON.stringify(a)))
+      .join('\n')
+
+  async function expectChallenge(res: unknown) {
+    expect((res as Response).status).toBe(200)
+    expect(await (res as Response).text()).toBe('abc123')
+  }
+
+  it('answers the challenge for the deployment token without reading tenant rows', async () => {
+    await expectChallenge(await present(GLOBAL))
+    expect(h.state.verifyQueries).toBe(0)
+  })
+
+  it('works when no account has stored a verify token', async () => {
+    h.state.verifyConfigs = []
+    await expectChallenge(await present(GLOBAL))
+  })
+
+  it('ignores whitespace around the configured value', async () => {
+    vi.stubEnv(ENV, `  ${GLOBAL}\n`)
+    await expectChallenge(await present(GLOBAL))
+  })
+
+  it('rejects a token that matches neither with 403', async () => {
+    expect(statusOf(await present(WRONG))).toBe(403)
+    expect(statusOf(await present(GLOBAL.slice(0, -1)))).toBe(403)
+    expect(statusOf(await present(`${GLOBAL}x`))).toBe(403)
+  })
+
+  it('still accepts a per-account token while the deployment token is set', async () => {
+    await expectChallenge(await present('plain-token'))
+    expect(h.state.verifyQueries).toBe(1)
+  })
+
+  it.each([
+    ['unset', undefined],
+    ['empty', ''],
+    ['blank', '   '],
+  ])('behaves as before when the variable is %s', async (_label, value) => {
+    vi.stubEnv(ENV, value)
+    await expectChallenge(await present('plain-token'))
+    expect(statusOf(await present(GLOBAL))).toBe(403)
+    expect(statusOf(await present('   '))).toBe(403)
+    expect(h.state.verifyQueries).toBe(3)
+  })
+
+  it('is covered by the same per-IP rate limit', async () => {
+    const ip = '198.51.100.20'
+    for (let i = 0; i < RATE_LIMITS.webhookVerify.limit; i++) await present(WRONG, ip)
+    expect(statusOf(await present(GLOBAL, ip))).toBe(429)
+  })
+
+  it('does not depend on the database', async () => {
+    h.state.verifyError = { message: 'database unavailable' }
+    await expectChallenge(await present(GLOBAL))
+  })
+
+  it('never writes the configured or the presented token to the console', async () => {
+    await present(GLOBAL)
+    await present(WRONG)
+    // The failure path is the one that logs.
+    h.state.verifyError = { message: 'database unavailable' }
+    expect(statusOf(await present(WRONG))).toBe(403)
+
+    expect(logged.length).toBeGreaterThan(0)
+    expect(logText()).not.toContain(GLOBAL)
+    expect(logText()).not.toContain(WRONG)
   })
 })
