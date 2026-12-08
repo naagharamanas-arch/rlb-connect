@@ -870,15 +870,15 @@
  "special": [
   {
    "route": "api/whatsapp/connect/finish/route.ts",
-   "reason": "404 for every principal while ES_CONNECT_ENABLED is unset (the CI stack); flag-on roles are covered by the connect route unit tests"
+   "reason": "answers like a missing route while ES_CONNECT_ENABLED is unset (the CI stack); flag-on roles are covered by the connect route unit tests"
   },
   {
    "route": "api/whatsapp/connect/resume/route.ts",
-   "reason": "404 for every principal while ES_CONNECT_ENABLED is unset (the CI stack); flag-on roles are covered by the connect route unit tests"
+   "reason": "answers like a missing route while ES_CONNECT_ENABLED is unset (the CI stack); flag-on roles are covered by the connect route unit tests"
   },
   {
    "route": "api/whatsapp/connect/start/route.ts",
-   "reason": "404 for every principal while ES_CONNECT_ENABLED is unset (the CI stack); flag-on roles are covered by the connect route unit tests"
+   "reason": "answers like a missing route while ES_CONNECT_ENABLED is unset (the CI stack); flag-on roles are covered by the connect route unit tests"
   },
   {
    "route": "api/automations/cron/route.ts",

@@ -8,6 +8,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 const h = vi.hoisted(() => ({
   caller: null as { userId: string; accountId: string; role: string } | null,
   db: null as unknown,
+  /** When set, what the second account read (requireRole) resolves to. */
+  roleCheckAccount: null as string | null,
   adminClients: 0,
 }))
 
@@ -24,7 +26,7 @@ vi.mock('@/lib/auth/account', async (importOriginal) => {
     requireRole: async (min: 'admin') => {
       const ctx = await current()
       if (!hasMinRole(ctx.role as 'admin', min)) throw new real.ForbiddenError()
-      return ctx
+      return h.roleCheckAccount ? { ...ctx, accountId: h.roleCheckAccount } : ctx
     },
   }
 })
@@ -221,6 +223,7 @@ beforeEach(() => {
   h.db = db.client
   h.caller = ADMIN_A
   h.adminClients = 0
+  h.roleCheckAccount = null
   setCredentialsDbForTests(db.client)
 
   output = []
@@ -293,6 +296,14 @@ describe.each(ROUTES)('gating: %s', (_name, handler) => {
     vi.stubEnv('ES_CONNECT_ACCOUNT_ALLOWLIST', '')
     h.caller = ADMIN_A
     expect((await post(handler, body())).status).toBe(404)
+    expect(h.adminClients).toBe(0)
+    expectUntouched()
+  })
+
+  it('the active account changing mid-request cannot slip past the allow-list', async () => {
+    h.roleCheckAccount = 'acct-C'
+    const res = await post(handler, body())
+    expect([res.status, res.text]).toEqual([404, ''])
     expect(h.adminClients).toBe(0)
     expectUntouched()
   })

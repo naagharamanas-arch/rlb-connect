@@ -25,6 +25,8 @@ export async function POST(request: Request) {
     const member = await getCurrentAccount()
     if (!isAccountAllowlisted(member.accountId)) return featureNotFound()
     const { accountId, userId } = await requireRole('admin')
+    // The allow-list was checked against `member`; act on that account only.
+    if (accountId !== member.accountId) return featureNotFound()
 
     const limit = checkRateLimit(`es-connect:${userId}`, RATE_LIMITS.whatsappAdmin)
     if (!limit.success) return rateLimitResponse(limit)

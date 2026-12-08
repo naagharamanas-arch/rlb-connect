@@ -321,12 +321,18 @@ describe('Meta webhook', () => {
 })
 
 describe('Embedded Signup connect routes are dark while the flag is unset', () => {
-  it('every principal gets 404 and nothing changes', async () => {
+  // The middleware answers 401 to anyone without a session on /api/whatsapp/*, so
+  // "dark" means: the same answer as a path that does not exist.
+  it('every principal gets what a missing route gives, and nothing changes', async () => {
     const before = JSON.stringify(await snapshotA(admin, world))
-    for (const step of ['start', 'finish', 'resume']) {
-      for (const principal of matrix.principals) {
-        const r = await call({ world, principal, method: 'POST', path: `/api/whatsapp/connect/${step}`, body: {} })
-        assert.equal(r.status, 404, `${principal} ${step} -> ${r.status}`)
+    const post = (principal, step) =>
+      call({ world, principal, method: 'POST', path: `/api/whatsapp/connect/${step}`, body: {} })
+    for (const principal of matrix.principals) {
+      const missing = await post(principal, 'no-such-step')
+      assert.ok(missing.status === 404 || isDenied(missing), `${principal} missing -> ${missing.status}`)
+      for (const step of ['start', 'finish', 'resume']) {
+        const r = await post(principal, step)
+        assert.equal(r.status, missing.status, `${principal} ${step} -> ${r.status}`)
       }
     }
     assert.equal(JSON.stringify(await snapshotA(admin, world)), before)
