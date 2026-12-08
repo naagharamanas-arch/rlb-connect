@@ -49,6 +49,8 @@ const h = vi.hoisted(() => ({
       id: string
       verify_token: string | null
     }[],
+    /** What the stubbed HMAC check answers. */
+    signatureValid: true,
     /** How many times the handshake read tenants' verify tokens. */
     verifyQueries: 0,
     /** Error that query resolves with, if any. */
@@ -279,7 +281,7 @@ vi.mock('@/lib/whatsapp/webhook-signature', async (importOriginal) => ({
   // Keep the real helpers (verifyTokenMatches is used by the GET handshake)
   // and stub only the HMAC check, which these tests don't sign for.
   ...(await importOriginal<typeof import('@/lib/whatsapp/webhook-signature')>()),
-  verifyMetaWebhookSignature: () => true,
+  verifyMetaWebhookSignature: () => h.state.signatureValid,
 }))
 vi.mock('@/lib/whatsapp/template-webhook', () => ({
   isTemplateWebhookField: (field: string) =>
@@ -412,6 +414,7 @@ beforeEach(() => {
   h.state.whatsappConfigRows = null
   h.state.verifyConfigs = [{ id: 'cfg-1', verify_token: 'enc-token' }]
   h.state.verifyQueries = 0
+  h.state.signatureValid = true
   h.state.verifyError = null
   __resetRateLimitForTests()
   h.state.broadcastRecipient = null
@@ -1635,5 +1638,68 @@ describe('webhook verification handshake: deployment token (WA_WEBHOOK_VERIFY_TO
     expect(logged.length).toBeGreaterThan(0)
     expect(logText()).not.toContain(GLOBAL)
     expect(logText()).not.toContain(WRONG)
+  })
+})
+
+describe('inbound webhook: a rejected signature records who sent it', () => {
+  const SIGNATURE = 'sha256=' + 'ab12'.repeat(16)
+  const SECRET_TEXT = 'customer-message-text-SECRET'
+  const body = JSON.stringify({
+    object: 'whatsapp_business_account',
+    entry: [{ id: 'WABA-1', token: SECRET_TEXT }],
+  })
+
+  let warn: ReturnType<typeof vi.spyOn>
+  beforeEach(() => {
+    h.state.signatureValid = false
+    warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+  })
+  afterEach(() => warn.mockRestore())
+
+  async function reject(headers: Record<string, string>, raw = body) {
+    const res = (await POST(
+      new Request('http://localhost/api/whatsapp/webhook?probe=query-SECRET', {
+        method: 'POST',
+        headers: { 'x-hub-signature-256': SIGNATURE, ...headers },
+        body: raw,
+      }),
+    )) as unknown as { init?: { status?: number } }
+    expect(res.init?.status).toBe(401)
+    expect(h.state.afterCallbacks).toHaveLength(0)
+    expect(warn).toHaveBeenCalledTimes(1)
+    const [message, sender] = warn.mock.calls[0]
+    warn.mockClear()
+    expect(message).toBe('[webhook] rejected request with invalid signature')
+    return sender as Record<string, unknown>
+  }
+
+  it('logs the user agent, the first forwarded address and the object type only', async () => {
+    const sender = await reject({
+      'user-agent': 'facebookexternalua',
+      'x-forwarded-for': '203.0.113.9, 10.0.0.1',
+      authorization: 'Bearer header-SECRET',
+    })
+    expect(sender).toEqual({
+      userAgent: 'facebookexternalua',
+      sourceIp: '203.0.113.9',
+      object: 'whatsapp_business_account',
+    })
+    const line = JSON.stringify(sender)
+    expect(line).not.toContain('SECRET')
+    expect(line).not.toContain('ab12ab12')
+    expect(line).not.toContain('WABA-1')
+  })
+
+  it('reports absent values as null', async () => {
+    expect(await reject({}, 'not json')).toEqual({ userAgent: null, sourceIp: null, object: null })
+    expect(await reject({}, 'null')).toMatchObject({ object: null })
+  })
+
+  it('does not pass free text through', async () => {
+    const sender = await reject(
+      { 'user-agent': 'x'.repeat(500), 'x-forwarded-for': 'not-an-address' },
+      JSON.stringify({ object: `a long ${SECRET_TEXT}` }),
+    )
+    expect(sender).toEqual({ userAgent: 'x'.repeat(200), sourceIp: null, object: null })
   })
 })
