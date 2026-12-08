@@ -40,11 +40,14 @@ export function memoryConnectionStore(): ConnectionStore & {
   rows: Map<string, StoredConnection>
   writes: UpsertConnectionInput[]
   statuses: Array<[string, ConnectionStatus]>
+  reasons: string[]
 } {
   const rows = new Map<string, StoredConnection>()
   const writes: UpsertConnectionInput[] = []
   const statuses: Array<[string, ConnectionStatus]> = []
+  const reasons: string[] = []
   return {
+    reasons,
     rows,
     writes,
     statuses,
@@ -62,11 +65,12 @@ export function memoryConnectionStore(): ConnectionStore & {
         subscribedAppsAt: input.subscribedAppsAt,
       })
     },
-    async markStatus(accountId, status) {
+    async markStatus(accountId, status, reasonCode) {
       const row = rows.get(accountId)
       if (!row) return { ok: false, reason: 'not_found' }
       row.status = status
       statuses.push([accountId, status])
+      if (reasonCode) reasons.push(reasonCode)
       return { ok: true }
     },
   }

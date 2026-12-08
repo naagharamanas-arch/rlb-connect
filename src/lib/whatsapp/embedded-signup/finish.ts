@@ -8,9 +8,9 @@ import {
   registerPhoneNumber,
   subscribeWabaToApp,
 } from '@/lib/whatsapp/meta-api'
-import { classifyPhoneKind } from '@/lib/whatsapp/connection-status'
+import type { RawPhoneConnectionFacts } from '@/lib/whatsapp/connection-status'
 import { isNumericMetaId } from '@/lib/whatsapp/waba-pairing'
-import type { ConnectionStore } from './connection-store'
+import type { ConnectionStore, UpsertConnectionInput } from './connection-store'
 import {
   claimSession,
   type SignupSession,
@@ -29,8 +29,12 @@ import {
  *    granted targets and the WABA's own phone-number list);
  *  - secrets: the code and the token never appear in a result, a step name or a
  *    log line. Failures carry Meta's code/subcode/fbtrace_id only;
- *  - coexistence: `registerPhoneNumber` is NEVER called for a coexistence
- *    number (no PIN, `registered_at` stays NULL by design);
+ *  - register guard: `registerPhoneNumber` is called ONLY when Meta explicitly
+ *    reports the number is not on the Business app AND is a live (non-test)
+ *    number. Anything uncertain stops as `needs_attention`;
+ *  - coexistence: never registered, no PIN, `registered_at` stays NULL by design;
+ *  - PIN: stored (encrypted by the store) before /register and reused on retry;
+ *  - the `connected` write is the last step that can fail the connection;
  *  - the token is persisted (encrypted) as soon as the number is verified, so
  *    the single-use code is never the only copy and later steps can be resumed.
  *
@@ -60,6 +64,10 @@ export interface FinishDeps {
   }
   /** 6-digit PIN for path A. Injectable for tests. */
   generatePin?: () => string
+  /** Server-only read of the PIN an earlier attempt stored (./stored-pin.ts). */
+  readStoredPin: (accountId: string) => Promise<string | null>
+  /** How long to wait for Meta's number-type lookup. */
+  lookupTimeoutMs?: number
   now?: () => Date
 }
 
@@ -96,6 +104,12 @@ export type FinishStep =
   | 'register'
 
 export type FinishFailureReason =
+  // before the code is exchanged
+  | 'not_configured'
+  /** Nothing was claimed or exchanged: the same state and code can be retried. */
+  | 'session_unavailable'
+  /** The claim may or may not have been applied: start a new signup. */
+  | 'session_claim_unknown'
   // session
   | 'not_found'
   | 'expired'
@@ -115,6 +129,9 @@ export type FinishFailureReason =
   | 'already_connected_other_number'
   | 'claim_check_failed'
   | 'store_error'
+  // register guard (token stored, /register NOT called)
+  | 'number_type_unconfirmed'
+  | 'test_number'
 
 export interface MetaFailureInfo {
   code: number | null
@@ -163,6 +180,23 @@ function looksLikeSmbRegisterRefusal(err: unknown): boolean {
   return err instanceof Error && /\bSMB\b|business app/i.test(err.message)
 }
 
+/** Best effort: a failure here must not mask the outcome being reported. */
+async function quietly(effect: () => Promise<unknown>): Promise<void> {
+  try {
+    await effect()
+  } catch {
+    // never logged: adapter errors are not guaranteed to be secret-free
+  }
+}
+
+function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const timeout = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new Error('number type lookup timed out')), ms)
+  })
+  return Promise.race([promise, timeout]).finally(() => clearTimeout(timer))
+}
+
 export async function finishEmbeddedSignup(
   deps: FinishDeps,
   input: FinishInput,
@@ -171,6 +205,8 @@ export async function finishEmbeddedSignup(
   const steps: string[] = []
   let session: SignupSession | null = null
   let tokenStored = false
+  /** Set once the `connected` write has been attempted. */
+  let connectedWrite: UpsertConnectionInput | null = null
 
   const fail = async (
     reason: FinishFailureReason,
@@ -179,25 +215,59 @@ export async function finishEmbeddedSignup(
     status?: SignupStatus,
   ): Promise<FinishResult> => {
     if (session) {
-      // Best effort: a store failure here must not mask the original reason.
-      await deps.sessions
-        .update(session.id, {
+      const { id, accountId } = session
+      if (tokenStored) {
+        // A rejected `connected` write may still have been applied: take it back.
+        const attempted = connectedWrite
+        if (attempted) {
+          await quietly(() =>
+            deps.connections.upsertConnection({ ...attempted, status: 'pending_setup' }),
+          )
+        }
+        await quietly(() =>
+          deps.connections.markStatus(accountId, 'needs_attention', `embedded_signup:${reason}`),
+        )
+      }
+      await quietly(() =>
+        deps.sessions.update(id, {
           status: status ?? (tokenStored ? 'needs_attention' : 'failed'),
           completedSteps: [...steps],
-        })
-        .catch(() => undefined)
+        }),
+      )
     }
     return { ok: false, reason, step, resumable: tokenStored, steps: [...steps], meta: metaInfo(err) }
   }
 
-  // 1. Session: same user, still admin of THAT account, unexpired, single-use claim.
-  const claimed = await claimSession({
-    store: deps.sessions,
-    state: input.state,
-    callerUserId: input.callerUserId,
-    isStillAdmin: deps.isStillAdmin,
-    now: now(),
+  const refuse = (reason: FinishFailureReason): FinishResult => ({
+    ok: false, reason, step: 'session', resumable: false, steps,
   })
+
+  // Checked before the claim so a configuration fault does not use up the signup.
+  if (!process.env.META_APP_ID?.trim()) return refuse('not_configured')
+
+  // 1. Session: same user, still admin of THAT account, unexpired, single-use claim.
+  let claimStarted = false
+  const sessionStore: SignupSessionStore = {
+    insert: (row) => deps.sessions.insert(row),
+    findByStateHash: (hash) => deps.sessions.findByStateHash(hash),
+    claimPending: (id, at) => {
+      claimStarted = true
+      return deps.sessions.claimPending(id, at)
+    },
+    update: (id, patch) => deps.sessions.update(id, patch),
+  }
+  let claimed
+  try {
+    claimed = await claimSession({
+      store: sessionStore,
+      state: input.state,
+      callerUserId: input.callerUserId,
+      isStillAdmin: deps.isStillAdmin,
+      now: now(),
+    })
+  } catch {
+    return refuse(claimStarted ? 'session_claim_unknown' : 'session_unavailable')
+  }
   if (!claimed.ok) {
     return { ok: false, reason: claimed.reason, step: 'session', resumable: false, steps }
   }
@@ -259,24 +329,42 @@ export async function finishEmbeddedSignup(
   }
   steps.push('verify_number')
 
-  // Path decision comes from Meta, never from the browser's claim alone.
-  let coexistence: boolean
+  // Path decision comes from Meta, never from the browser's claim alone. A failed
+  // or slow lookup leaves the number unidentified, which never registers.
+  let facts: RawPhoneConnectionFacts | null = null
   try {
-    const kind = classifyPhoneKind(
-      await deps.meta.getPhoneConnectionKind({ phoneNumberId, accessToken }),
+    facts = await withTimeout(
+      deps.meta.getPhoneConnectionKind({ phoneNumberId, accessToken }),
+      deps.lookupTimeoutMs ?? 10_000,
     )
-    if (session.mode === 'coexistence' && kind !== 'coexistence') {
-      return fail('coexistence_not_confirmed', 'verify_number')
-    }
-    // Meta says Business-app number ⇒ coexistence even if the session said
-    // new_number: the safe direction (we then never call /register).
-    coexistence = kind === 'coexistence'
-  } catch (err) {
-    return fail('meta_error', 'verify_number', err)
+  } catch {
+    facts = null
   }
+  const onBizApp = facts?.isOnBizApp
+  const accountMode = facts?.accountMode?.toUpperCase()
+  if (session.mode === 'coexistence' && onBizApp !== true) {
+    return fail('coexistence_not_confirmed', 'verify_number')
+  }
+  // Meta says Business-app number ⇒ coexistence even if the session said
+  // new_number: the safe direction (we then never call /register).
+  let coexistence = onBizApp === true
+  // Both must be positively reported. (verify `account_mode` = LIVE for real numbers)
+  const mayRegister = onBizApp === false && accountMode === 'LIVE'
+  // Left unset when Meta did not say which kind of number this is.
+  const classification: Pick<UpsertConnectionInput, 'connectionMethod' | 'coexistence'> =
+    onBizApp === true
+      ? { connectionMethod: 'coexistence', coexistence: true }
+      : onBizApp === false
+        ? { connectionMethod: 'embedded_signup', coexistence: false }
+        : {}
 
   // 5. One number per account today; the number must not belong to another account.
-  const claim = await deps.isClaimedByOtherAccount({ phoneNumberId, accountId })
+  let claim: { claimed: boolean; error: unknown }
+  try {
+    claim = await deps.isClaimedByOtherAccount({ phoneNumberId, accountId })
+  } catch {
+    return fail('claim_check_failed', 'claim_check')
+  }
   if (claim.error) return fail('claim_check_failed', 'claim_check')
   if (claim.claimed) return fail('number_claimed_elsewhere', 'claim_check')
 
@@ -291,18 +379,39 @@ export async function finishEmbeddedSignup(
   }
   if (existing && existing.status === 'connected') {
     // Finishing a number that is already connected to this account is a no-op success.
-    await deps.sessions.update(session.id, { status: 'connected', completedSteps: [...steps] })
+    const { id } = session
+    await quietly(() => deps.sessions.update(id, { status: 'connected', completedSteps: [...steps] }))
     return { ok: true, status: 'connected', coexistence, alreadyConnected: true, steps }
   }
 
-  // 6. Persist the token NOW (encrypted, status pending_setup): the code is single-use.
+  // The PIN of an earlier attempt is reused. If it cannot be read, no new one is
+  // made (Meta may already hold the old one) and /register is skipped.
+  let pin: string | null = null
+  if (mayRegister) {
+    try {
+      pin =
+        (existing ? await deps.readStoredPin(accountId) : null) ??
+        (deps.generatePin ?? defaultPin)()
+    } catch {
+      pin = null
+    }
+  }
+
+  const connection = {
+    accountId,
+    connectedBy: session.userId,
+    phoneNumberId,
+    wabaId,
+    accessToken,
+  }
+
+  // 6. Persist the token NOW (encrypted, status pending_setup), with the PIN, so
+  // both are stored before any call that could need them again.
   try {
     await deps.connections.upsertConnection({
-      accountId,
-      connectedBy: session.userId,
-      phoneNumberId,
-      wabaId,
-      accessToken,
+      ...connection,
+      ...classification,
+      ...(pin !== null && { twoStepPin: pin }),
       status: 'pending_setup',
       registeredAt: null,
       subscribedAppsAt: null,
@@ -323,17 +432,15 @@ export async function finishEmbeddedSignup(
   }
   steps.push('subscribe_waba')
 
-  // 8. Path A registers with a server-generated PIN; coexistence NEVER does.
+  // 8. Register only an explicitly identified live Cloud API number.
   let registeredAt: string | null = null
   if (!coexistence) {
+    if (!mayRegister) {
+      return fail(accountMode === 'SANDBOX' ? 'test_number' : 'number_type_unconfirmed', 'register')
+    }
+    if (pin === null) return fail('store_error', 'register')
     try {
-      // The PIN is not stored in S1 (open question 4: whether Meta needs it again
-      // for re-registration is (verify)). It is never returned or logged.
-      await deps.meta.registerPhoneNumber({
-        phoneNumberId,
-        accessToken,
-        pin: (deps.generatePin ?? defaultPin)(),
-      })
+      await deps.meta.registerPhoneNumber({ phoneNumberId, accessToken, pin })
       registeredAt = now().toISOString()
       steps.push('register')
     } catch (err) {
@@ -347,23 +454,24 @@ export async function finishEmbeddedSignup(
     }
   }
 
-  // 9. Final write: connected. registered_at stays NULL for coexistence by design.
+  // 9. Final write: connected. registered_at stays NULL for coexistence by design,
+  // and a coexistence write makes the store clear any PIN.
+  connectedWrite = {
+    ...connection,
+    ...(coexistence ? { connectionMethod: 'coexistence' as const, coexistence: true } : classification),
+    status: 'connected',
+    registeredAt,
+    subscribedAppsAt: subscribedAt,
+  }
   try {
-    await deps.connections.upsertConnection({
-      accountId,
-      connectedBy: session.userId,
-      phoneNumberId,
-      wabaId,
-      accessToken,
-      status: 'connected',
-      registeredAt,
-      subscribedAppsAt: subscribedAt,
-    })
+    await deps.connections.upsertConnection(connectedWrite)
   } catch {
     return fail('store_error', 'persist')
   }
   steps.push('persist')
-  await deps.sessions.update(session.id, { status: 'connected', completedSteps: [...steps] })
+  // The connection is complete; the session record is bookkeeping only.
+  const { id } = session
+  await quietly(() => deps.sessions.update(id, { status: 'connected', completedSteps: [...steps] }))
 
   return { ok: true, status: 'connected', coexistence, alreadyConnected: false, steps }
 }

@@ -49,7 +49,10 @@ export interface StoredConnection {
 export interface UpsertConnectionInput {
   /** Server-resolved account (from the signup session). Never from a request body. */
   accountId: string
-  /** The member who connected it (`connected_by`, and `user_id` on insert). */
+  /**
+   * The member doing this connect. Written as `connected_by` (and `user_id` on
+   * insert); a `connected_by` already stored is kept.
+   */
   connectedBy: string
   phoneNumberId: string
   wabaId: string
@@ -71,14 +74,21 @@ export interface UpsertConnectionInput {
   twoStepPin?: string
 }
 
+/** A fixed, non-secret code saved with a status, in `last_registration_error`. */
+export type StatusReasonCode = `embedded_signup:${string}`
+
 export type MarkStatusResult =
   | { ok: true }
-  | { ok: false; reason: 'invalid_status' | 'not_found' }
+  | { ok: false; reason: 'invalid_status' | 'invalid_reason' | 'not_found' }
 
 export interface ConnectionStore {
   getByAccount(accountId: string): Promise<StoredConnection | null>
   upsertConnection(input: UpsertConnectionInput): Promise<void>
-  markStatus(accountId: string, status: ConnectionStatus): Promise<MarkStatusResult>
+  markStatus(
+    accountId: string,
+    status: ConnectionStatus,
+    reasonCode?: StatusReasonCode,
+  ): Promise<MarkStatusResult>
 }
 
 const NON_SECRET_COLUMNS =
@@ -141,7 +151,7 @@ export function createWhatsAppConfigStore(deps: {
 
       const { data: existing, error: readError } = await admin
         .from('whatsapp_config')
-        .select('id, coexistence')
+        .select('id, coexistence, connected_by')
         .eq('account_id', input.accountId)
         .maybeSingle()
       if (readError) throw new Error('connection store read failed')
@@ -162,7 +172,10 @@ export function createWhatsAppConfigStore(deps: {
           // Legacy column: `pending_setup` is not representable there.
           status: connected ? 'connected' : 'disconnected',
           connection_status: input.status,
-          connected_by: input.connectedBy,
+          // The first connector is kept; a retry by another admin does not replace it.
+          ...(!(existing as { connected_by?: string | null } | null)?.connected_by && {
+            connected_by: input.connectedBy,
+          }),
           connected_at: connected ? now : null,
           registered_at: input.registeredAt,
           subscribed_apps_at: input.subscribedAppsAt,
@@ -185,11 +198,19 @@ export function createWhatsAppConfigStore(deps: {
       }
     },
 
-    async markStatus(accountId, status) {
+    async markStatus(accountId, status, reasonCode) {
       if (!CONNECTION_STATUSES.includes(status)) return { ok: false, reason: 'invalid_status' }
+      // Codes only, so no free text (and no secret) can reach the column.
+      if (reasonCode !== undefined && !/^embedded_signup:[a-z_]{1,60}$/.test(reasonCode)) {
+        return { ok: false, reason: 'invalid_reason' }
+      }
       const { data, error } = await admin
         .from('whatsapp_config')
-        .update({ connection_status: status, updated_at: new Date().toISOString() })
+        .update({
+          connection_status: status,
+          updated_at: new Date().toISOString(),
+          ...(reasonCode !== undefined && { last_registration_error: reasonCode }),
+        })
         .eq('account_id', accountId)
         .select('account_id')
       if (error) throw new Error('connection store write failed')

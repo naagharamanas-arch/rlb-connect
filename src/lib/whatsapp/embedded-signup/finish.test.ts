@@ -49,6 +49,7 @@ async function setup(opts: {
       error: opts.claimError ? { message: 'x' } : null,
     })),
     generatePin: () => '123456',
+    readStoredPin: async () => null,
     now: () => new Date(T0.getTime() + 1000),
   }
   const input: FinishInput = { state: created.state, code: CODE, callerUserId: 'user-1' }
