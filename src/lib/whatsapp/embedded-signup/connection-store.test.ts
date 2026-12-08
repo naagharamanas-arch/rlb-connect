@@ -121,11 +121,4 @@ describe('createWhatsAppConfigStore', () => {
       .upsertConnection(input).catch((x) => x)
     expect(String(e.message)).not.toContain(TOKEN)
   })
-
-  it('markStatus is interface-only in S1 and writes nothing', async () => {
-    const { admin, ops } = fakeAdmin({ existing: { id: 'r' } })
-    const out = await createWhatsAppConfigStore({ admin, encrypt: enc }).markStatus('acct-A', 'needs_attention')
-    expect(out).toEqual({ ok: false, reason: 'not_supported_until_071' })
-    expect(ops).toHaveLength(0)
-  })
 })

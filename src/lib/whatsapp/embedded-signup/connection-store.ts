@@ -8,22 +8,33 @@ import { encrypt as defaultEncrypt } from '@/lib/whatsapp/encryption'
  * `whatsapp_config` (one number per account, today) to `whatsapp_numbers`
  * (multi-number, M1) without touching the connect flow.
  *
- * Secrets: the access token is accepted in plaintext, encrypted with the
- * existing token-encryption helper before it is written, and is NEVER returned
- * by any method here. Reads of the token stay with `fetchWhatsAppConfig`
- * (src/lib/credentials/server.ts); this module selects only non-secret columns.
+ * Secrets: the access token and the optional two-step PIN are accepted in
+ * plaintext, encrypted with the existing token-encryption helper before they are
+ * written, and are NEVER returned, logged or put into an error by any method
+ * here. Reads of secrets stay with `fetchWhatsAppConfig`
+ * (src/lib/credentials/server.ts; the PIN via ./stored-pin.ts); this module
+ * selects only non-secret columns.
+ *
+ * Writes need migration 071.
  */
 
+// The three lists below mirror the CHECK constraints in migration 071.
+const CONNECTION_STATUSES = [
+  'pending_setup',
+  'connected',
+  'needs_attention',
+  'disconnected',
+] as const
+const CONNECTION_METHODS = ['manual', 'embedded_signup', 'coexistence'] as const
+const TOKEN_KINDS = ['manual', 'business_integration', 'system_user'] as const
+
 /**
- * `pending_setup` (token stored, setup steps outstanding) and `needs_attention`
- * cannot be represented in `whatsapp_config.status` (CHECK connected|disconnected)
- * until migration 071 (S2) adds `connection_status`.
+ * Stored in `whatsapp_config.connection_status` (071). The legacy
+ * `whatsapp_config.status` column only knows connected|disconnected.
  */
-export type ConnectionStatus =
-  | 'pending_setup'
-  | 'connected'
-  | 'needs_attention'
-  | 'disconnected'
+export type ConnectionStatus = (typeof CONNECTION_STATUSES)[number]
+export type ConnectionMethod = (typeof CONNECTION_METHODS)[number]
+export type TokenKind = (typeof TOKEN_KINDS)[number]
 
 /** Non-secret view of a stored connection. */
 export interface StoredConnection {
@@ -38,7 +49,7 @@ export interface StoredConnection {
 export interface UpsertConnectionInput {
   /** Server-resolved account (from the signup session). Never from a request body. */
   accountId: string
-  /** The member who connected it (audit column). */
+  /** The member who connected it (`connected_by`, and `user_id` on insert). */
   connectedBy: string
   phoneNumberId: string
   wabaId: string
@@ -49,11 +60,20 @@ export interface UpsertConnectionInput {
   /** Null for coexistence numbers BY DESIGN (no /register, no PIN). */
   registeredAt: string | null
   subscribedAppsAt: string | null
+  // Optional (071). An omitted field is not written, so a later upsert keeps it.
+  connectionMethod?: ConnectionMethod
+  coexistence?: boolean
+  tokenKind?: TokenKind
+  /**
+   * Plaintext 6-digit PIN; encrypted by the store, never returned. Refused for
+   * a coexistence connection, which also clears any PIN already stored.
+   */
+  twoStepPin?: string
 }
 
 export type MarkStatusResult =
   | { ok: true }
-  | { ok: false; reason: 'not_supported_until_071' | 'not_found' }
+  | { ok: false; reason: 'invalid_status' | 'not_found' }
 
 export interface ConnectionStore {
   getByAccount(accountId: string): Promise<StoredConnection | null>
@@ -66,11 +86,10 @@ const NON_SECRET_COLUMNS =
 
 /**
  * `whatsapp_config`-backed store. `admin` MUST be a service-role client (the
- * credential columns are withheld from `authenticated`, migration 063).
+ * credential columns are withheld from `authenticated`, migration 063, and the
+ * 071 columns are not writable by it).
  *
- * S1 scope: `getByAccount` + `upsertConnection` on EXISTING columns only.
- * `markStatus` is interface-only until S2 ships migration 071
- * (`connection_status`), so it writes nothing and says so.
+ * `getByAccount` still reports the legacy `status` column.
  */
 export function createWhatsAppConfigStore(deps: {
   admin: Pick<SupabaseClient, 'from'>
@@ -107,37 +126,74 @@ export function createWhatsAppConfigStore(deps: {
     },
 
     async upsertConnection(input) {
-      const now = new Date().toISOString()
-      const connected = input.status === 'connected'
-      const row = {
-        phone_number_id: input.phoneNumberId,
-        waba_id: input.wabaId,
-        access_token: encrypt(input.accessToken),
-        // `pending_setup` maps to 'disconnected' until 071 can represent it.
-        status: connected ? 'connected' : 'disconnected',
-        connected_at: connected ? now : null,
-        registered_at: input.registeredAt,
-        subscribed_apps_at: input.subscribedAppsAt,
-        last_registration_error: null,
-        updated_at: now,
+      // Messages are fixed strings: a rejected value must never be echoed.
+      const invalid = () => new Error('connection store input invalid')
+      const { connectionMethod, tokenKind, twoStepPin } = input
+      if (!CONNECTION_STATUSES.includes(input.status)) throw invalid()
+      if (connectionMethod !== undefined && !CONNECTION_METHODS.includes(connectionMethod)) {
+        throw invalid()
       }
+      if (tokenKind !== undefined && !TOKEN_KINDS.includes(tokenKind)) throw invalid()
+      if (twoStepPin !== undefined && !/^\d{6}$/.test(twoStepPin)) throw invalid()
+      if (connectionMethod === 'coexistence' && input.coexistence === false) throw invalid()
+      const coexistence = connectionMethod === 'coexistence' ? true : input.coexistence
+      if (coexistence && twoStepPin !== undefined) throw invalid()
+
       const { data: existing, error: readError } = await admin
         .from('whatsapp_config')
-        .select('id')
+        .select('id, coexistence')
         .eq('account_id', input.accountId)
         .maybeSingle()
       if (readError) throw new Error('connection store read failed')
+      // A caller that does not say otherwise cannot add a PIN to a coexistence row.
+      const storedCoexistence = (existing as { coexistence?: boolean } | null)?.coexistence
+      if (twoStepPin !== undefined && coexistence === undefined && storedCoexistence) {
+        throw invalid()
+      }
 
-      const { error } = existing
-        ? await admin.from('whatsapp_config').update(row).eq('account_id', input.accountId)
-        : await admin
-            .from('whatsapp_config')
-            .insert({ account_id: input.accountId, user_id: input.connectedBy, ...row })
-      if (error) throw new Error('connection store write failed')
+      const now = new Date().toISOString()
+      const connected = input.status === 'connected'
+      // Any throw from here on is replaced: it could carry the row being written.
+      try {
+        const row = {
+          phone_number_id: input.phoneNumberId,
+          waba_id: input.wabaId,
+          access_token: encrypt(input.accessToken),
+          // Legacy column: `pending_setup` is not representable there.
+          status: connected ? 'connected' : 'disconnected',
+          connection_status: input.status,
+          connected_by: input.connectedBy,
+          connected_at: connected ? now : null,
+          registered_at: input.registeredAt,
+          subscribed_apps_at: input.subscribedAppsAt,
+          last_registration_error: null,
+          updated_at: now,
+          ...(connectionMethod !== undefined && { connection_method: connectionMethod }),
+          ...(coexistence !== undefined && { coexistence }),
+          ...(tokenKind !== undefined && { token_kind: tokenKind }),
+          ...(twoStepPin !== undefined && { two_step_pin: encrypt(twoStepPin) }),
+          ...(coexistence && { two_step_pin: null }),
+        }
+        const { error } = existing
+          ? await admin.from('whatsapp_config').update(row).eq('account_id', input.accountId)
+          : await admin
+              .from('whatsapp_config')
+              .insert({ account_id: input.accountId, user_id: input.connectedBy, ...row })
+        if (error) throw error
+      } catch {
+        throw new Error('connection store write failed')
+      }
     },
 
-    async markStatus() {
-      return { ok: false, reason: 'not_supported_until_071' }
+    async markStatus(accountId, status) {
+      if (!CONNECTION_STATUSES.includes(status)) return { ok: false, reason: 'invalid_status' }
+      const { data, error } = await admin
+        .from('whatsapp_config')
+        .update({ connection_status: status, updated_at: new Date().toISOString() })
+        .eq('account_id', accountId)
+        .select('account_id')
+      if (error) throw new Error('connection store write failed')
+      return data?.length ? { ok: true } : { ok: false, reason: 'not_found' }
     },
   }
 }
