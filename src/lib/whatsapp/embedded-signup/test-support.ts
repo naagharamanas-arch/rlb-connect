@@ -54,6 +54,27 @@ export function memoryConnectionStore(): ConnectionStore & {
     async getByAccount(accountId) {
       return rows.get(accountId) ?? null
     },
+    async getSetupState(accountId) {
+      const row = rows.get(accountId)
+      if (!row) return null
+      return {
+        phoneNumberId: row.phoneNumberId,
+        wabaId: row.wabaId,
+        legacyConnected: row.status === 'connected',
+        connectionStatus: row.status,
+        coexistence: writes.some((w) => w.accountId === accountId && w.coexistence === true),
+        lastError: reasons.at(-1) ?? null,
+      }
+    },
+    // No clock here: a `pending_setup` row counts as held.
+    async claimSetup(accountId, { includeUntracked }) {
+      const row = rows.get(accountId)
+      if (!row) return false
+      const free =
+        row.status === 'needs_attention' || (includeUntracked && row.status === 'disconnected')
+      if (free) row.status = 'pending_setup'
+      return free
+    },
     async upsertConnection(input) {
       writes.push(input)
       rows.set(input.accountId, {

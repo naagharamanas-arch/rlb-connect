@@ -142,6 +142,7 @@ const SERVICE_ROLE_MODULES: Record<string, string> = {
   'src/lib/ai/admin-client.ts': 'AI auto-reply path (no auth.uid on the webhook)',
   'src/lib/automations/admin-client.ts': 'automation engine / cron',
   'src/lib/flows/admin-client.ts': 'flow engine / cron / public API key context',
+  'src/lib/whatsapp/embedded-signup/admin-client.ts': 'Embedded Signup connect routes after requireRole: 070/071 allow only the service role to write',
   'src/app/api/whatsapp/webhook/route.ts': 'Meta webhook (signature-verified, no user session)',
   'src/app/api/whatsapp/config/route.ts': 'admin-only save: cross-account phone-number uniqueness check that RLS would hide',
 }
@@ -171,7 +172,7 @@ describe('service-role client construction', () => {
   it('no browser module can reach a service-role module', () => {
     const isClient = (f: { path: string; text: string }) =>
       /^\s*['"]use client['"]/m.test(f.text) || f.path.startsWith('src/components/') || f.path.startsWith('src/hooks/')
-    const serviceImports = /@\/lib\/(ai|automations|flows)\/admin-client|@\/lib\/credentials\/server|@\/lib\/storage\/media-server/
+    const serviceImports = /@\/lib\/(ai|automations|flows|whatsapp\/embedded-signup)\/admin-client|@\/lib\/credentials\/server|@\/lib\/storage\/media-server/
     const offenders = FILES.filter(isClient).filter((f) => serviceImports.test(f.text)).map((f) => f.path)
     expect(offenders).toEqual([])
   })

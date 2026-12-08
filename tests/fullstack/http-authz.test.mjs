@@ -320,6 +320,19 @@ describe('Meta webhook', () => {
   })
 })
 
+describe('Embedded Signup connect routes are dark while the flag is unset', () => {
+  it('every principal gets 404 and nothing changes', async () => {
+    const before = JSON.stringify(await snapshotA(admin, world))
+    for (const step of ['start', 'finish', 'resume']) {
+      for (const principal of matrix.principals) {
+        const r = await call({ world, principal, method: 'POST', path: `/api/whatsapp/connect/${step}`, body: {} })
+        assert.equal(r.status, 404, `${principal} ${step} -> ${r.status}`)
+      }
+    }
+    assert.equal(JSON.stringify(await snapshotA(admin, world)), before)
+  })
+})
+
 describe('public routes reveal nothing', () => {
   it('invitation peek with an unknown token returns no account data to anyone', async () => {
     for (const principal of ['anon', 'owner', 'otherOwner']) {
