@@ -18,6 +18,13 @@ const REQUIRED = [
 /** Required only when ES_CONNECT_ENABLED=1. */
 const ES_REQUIRED = ['META_APP_ID', 'META_ES_APP_SECRET', 'META_ES_CONFIG_ID'] as const
 
+/**
+ * Known variables that may be left unset: a missing value never fails startup.
+ *
+ * - WA_WEBHOOK_VERIFY_TOKEN: deployment-level webhook verify token.
+ */
+export const OPTIONAL = ['WA_WEBHOOK_VERIFY_TOKEN'] as const
+
 function isHttpUrl(value: string): boolean {
   try {
     const u = new URL(value)

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { assertEnv, validateEnv } from './validate'
+import { assertEnv, OPTIONAL, validateEnv } from './validate'
 
 const GOOD = {
   NEXT_PUBLIC_SUPABASE_URL: 'https://x.supabase.co',
@@ -40,6 +40,16 @@ describe('validateEnv', () => {
     expect(validateEnv({ ...GOOD, NEXT_PUBLIC_SITE_URL: 'https://a.b/' })).toHaveLength(1)
     expect(validateEnv({ ...GOOD, AUTOMATION_CRON_SECRET: 'short' })).toHaveLength(1)
     expect(validateEnv({ ...GOOD, AUTOMATION_CRON_SECRET: 'x'.repeat(32) })).toEqual([])
+  })
+
+  it('never fails startup over an optional variable', () => {
+    expect(OPTIONAL).toContain('WA_WEBHOOK_VERIFY_TOKEN')
+    for (const name of OPTIONAL) {
+      for (const value of [undefined, '', '   ', 'set']) {
+        expect(validateEnv({ ...GOOD, [name]: value })).toEqual([])
+        expect(() => assertEnv({ ...GOOD, [name]: value })).not.toThrow()
+      }
+    }
   })
 })
 
