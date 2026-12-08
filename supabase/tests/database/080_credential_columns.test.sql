@@ -12,6 +12,7 @@ select tests.guard();
 create temp table secret_cols (tbl text, col text);
 insert into secret_cols values
   ('whatsapp_config', 'access_token'), ('whatsapp_config', 'verify_token'),
+  ('whatsapp_config', 'two_step_pin'),
   ('ai_configs', 'api_key'), ('ai_configs', 'embeddings_api_key'),
   ('webhook_endpoints', 'secret'), ('api_keys', 'key_hash');
 

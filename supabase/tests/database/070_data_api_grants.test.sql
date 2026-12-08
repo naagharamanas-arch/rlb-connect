@@ -39,7 +39,8 @@ select is(
 select is(
   (select string_agg(g.tbl || ':' || g.op, ', ' order by g.tbl, g.op) from grant_expect g
     where g.expected and not (case when g.op = 'SELECT'
-                                   then has_any_column_privilege('authenticated', 'public.' || g.tbl, 'SELECT')
+                                        or (g.tbl = 'whatsapp_config' and g.op in ('INSERT', 'UPDATE'))  -- column-level since 071
+                                   then has_any_column_privilege('authenticated', 'public.' || g.tbl, g.op)
                                    else has_table_privilege('authenticated', 'public.' || g.tbl, g.op) end)),
   null, 'authenticated holds every operation that a policy can allow (nothing the app needs is missing)');
 

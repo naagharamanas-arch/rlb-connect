@@ -869,6 +869,18 @@
  ],
  "special": [
   {
+   "route": "api/whatsapp/connect/finish/route.ts",
+   "reason": "answers like a missing route while ES_CONNECT_ENABLED is unset (the CI stack); flag-on roles are covered by the connect route unit tests"
+  },
+  {
+   "route": "api/whatsapp/connect/resume/route.ts",
+   "reason": "answers like a missing route while ES_CONNECT_ENABLED is unset (the CI stack); flag-on roles are covered by the connect route unit tests"
+  },
+  {
+   "route": "api/whatsapp/connect/start/route.ts",
+   "reason": "answers like a missing route while ES_CONNECT_ENABLED is unset (the CI stack); flag-on roles are covered by the connect route unit tests"
+  },
+  {
    "route": "api/automations/cron/route.ts",
    "reason": "cron secret: covered by http-authz \"cron\" tests"
   },

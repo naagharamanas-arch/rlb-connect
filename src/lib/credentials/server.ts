@@ -29,9 +29,9 @@ import {
  *      non-sensitive facts ("connected", "last four digits").
  */
 
-/** Secret columns, per table. Mirrors migration 063's REVOKE list. */
+/** Secret columns, per table. Mirrors migration 063's REVOKE list, plus 071's `two_step_pin`. */
 export const CREDENTIAL_COLUMNS = {
-  whatsapp_config: ['access_token', 'verify_token'],
+  whatsapp_config: ['access_token', 'verify_token', 'two_step_pin'],
   ai_configs: ['api_key', 'embeddings_api_key'],
   webhook_endpoints: ['secret'],
   api_keys: ['key_hash'],
