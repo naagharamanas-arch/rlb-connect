@@ -15,6 +15,13 @@ const REQUIRED = [
   'META_APP_SECRET',
 ] as const
 
+/**
+ * Known variables that may be left unset: a missing value never fails startup.
+ *
+ * - WA_WEBHOOK_VERIFY_TOKEN: deployment-level webhook verify token.
+ */
+export const OPTIONAL = ['WA_WEBHOOK_VERIFY_TOKEN'] as const
+
 function isHttpUrl(value: string): boolean {
   try {
     const u = new URL(value)

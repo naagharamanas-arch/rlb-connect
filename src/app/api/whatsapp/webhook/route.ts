@@ -167,6 +167,14 @@ interface WhatsAppWebhookEntry {
   }>
 }
 
+/** A successful handshake echoes Meta's challenge back as plain text. */
+function challengeResponse(challenge: string): Response {
+  return new Response(challenge, {
+    status: 200,
+    headers: { 'Content-Type': 'text/plain' },
+  })
+}
+
 // GET - Webhook verification
 export async function GET(request: Request) {
   try {
@@ -191,6 +199,15 @@ export async function GET(request: Request) {
       RATE_LIMITS.webhookVerify
     )
     if (!limit.success) return rateLimitResponse(limit)
+
+    // Deployment-level token (doc 07, D6): the callback URL and verify token
+    // are configured once per Meta app, so a connection need not carry its
+    // own. Checked in addition to the per-account tokens below; unset or
+    // blank leaves those as the only way in. Never log either value.
+    const deploymentToken = process.env.WA_WEBHOOK_VERIFY_TOKEN?.trim()
+    if (deploymentToken && verifyTokenMatches(deploymentToken, verifyToken)) {
+      return challengeResponse(challenge)
+    }
 
     // Fetch the configs that actually hold a verify token (rows without one
     // can never match) to check against the presented token.
@@ -241,11 +258,7 @@ export async function GET(request: Request) {
             }
           })
       }
-      // Return challenge as plain text
-      return new Response(challenge, {
-        status: 200,
-        headers: { 'Content-Type': 'text/plain' },
-      })
+      return challengeResponse(challenge)
     }
 
     return NextResponse.json(
