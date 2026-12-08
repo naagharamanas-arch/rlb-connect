@@ -1,3 +1,4 @@
+import { isIP } from 'node:net'
 import { NextResponse, after } from 'next/server'
 import { createClient } from '@supabase/supabase-js'
 import { decrypt, encrypt, isLegacyFormat } from '@/lib/whatsapp/encryption'
@@ -274,6 +275,33 @@ export async function GET(request: Request) {
   }
 }
 
+/**
+ * Who sent a request we are about to refuse. Everything here is unverified and
+ * attacker-controlled, so each value is cut to a safe shape. Never add the
+ * signature, any other part of the body, the URL or other headers.
+ */
+function rejectedSender(request: Request, rawBody: string) {
+  const userAgent = request.headers
+    .get('user-agent')
+    ?.replace(/[^ -~]/g, '')
+    .slice(0, 200)
+  const firstHop = request.headers.get('x-forwarded-for')?.split(',')[0].trim()
+
+  let object: unknown
+  try {
+    object = (JSON.parse(rawBody) as { object?: unknown } | null)?.object
+  } catch {
+    object = undefined
+  }
+
+  return {
+    userAgent: userAgent || null,
+    sourceIp: firstHop && isIP(firstHop) ? firstHop : null,
+    // Only a short type name such as `whatsapp_business_account`.
+    object: typeof object === 'string' && /^[a-z_]{1,64}$/.test(object) ? object : null,
+  }
+}
+
 // POST - Receive messages
 export async function POST(request: Request) {
   // Read raw body first so we can HMAC-verify the exact bytes Meta
@@ -289,7 +317,10 @@ export async function POST(request: Request) {
     // 401 (not 200) — we want Meta's delivery dashboard to show failures
     // loudly if a misconfiguration causes signatures to stop matching,
     // rather than silently eating events.
-    console.warn('[webhook] rejected request with invalid signature')
+    console.warn(
+      '[webhook] rejected request with invalid signature',
+      rejectedSender(request, rawBody),
+    )
     return NextResponse.json({ error: 'Invalid signature' }, { status: 401 })
   }
 
