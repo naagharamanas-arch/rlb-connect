@@ -11,6 +11,7 @@ import {
 import type { RawPhoneConnectionFacts } from '@/lib/whatsapp/connection-status'
 import { isNumericMetaId } from '@/lib/whatsapp/waba-pairing'
 import type { ConnectionStore, UpsertConnectionInput } from './connection-store'
+import { isEsCoexistenceEnabled } from './flags'
 import {
   claimSession,
   type SignupSession,
@@ -33,7 +34,8 @@ import {
  *  - register guard: `registerPhoneNumber` is called ONLY when Meta explicitly
  *    reports the number is not on the Business app AND is a live (non-test)
  *    number. Anything uncertain stops as `needs_attention`;
- *  - coexistence: never registered, no PIN, `registered_at` stays NULL by design;
+ *  - coexistence: never registered, no PIN, `registered_at` stays NULL by design,
+ *    and never connected while `ES_COEXISTENCE_ENABLED` is off;
  *  - PIN: stored (encrypted by the store) before /register and reused on retry;
  *  - the `connected` write is the last step that can fail the connection;
  *  - one setup run at a time per stored connection (`claimSetup`);
@@ -70,8 +72,8 @@ export interface FinishDeps {
   readStoredPin: (accountId: string) => Promise<string | null>
   /** How long to wait for Meta's number-type lookup. */
   lookupTimeoutMs?: number
-  /** How long to wait for subscribe and register. */
-  setupTimeoutMs?: number
+  /** How long to wait for each of the other Meta calls. */
+  metaTimeoutMs?: number
   now?: () => Date
 }
 
@@ -142,6 +144,8 @@ export type FinishFailureReason =
   | 'setup_in_progress'
   // resume only
   | 'nothing_to_resume'
+  /** A Business-app number while `ES_COEXISTENCE_ENABLED` is off. */
+  | 'coexistence_disabled'
   // register guard (token stored, /register NOT called)
   | 'number_type_unconfirmed'
   | 'test_number'
@@ -208,6 +212,11 @@ function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T> {
     timer = setTimeout(() => reject(new Error('Meta call timed out')), ms)
   })
   return Promise.race([promise, timeout]).finally(() => clearTimeout(timer))
+}
+
+/** Stop waiting after the limit. The call itself is not cancelled. */
+function limited<T>(deps: FinishDeps, call: Promise<T>): Promise<T> {
+  return withTimeout(call, deps.metaTimeoutMs ?? 15_000)
 }
 
 /**
@@ -307,7 +316,6 @@ async function completeSetup(run: Run, setup: Setup): Promise<FinishResult> {
   const { connection, classification, mayRegister, accountMode } = setup
   const { accountId, phoneNumberId, wabaId, accessToken } = connection
   let { coexistence } = setup
-  const setupTimeout = deps.setupTimeoutMs ?? 15_000
 
   // The PIN of an earlier attempt is reused. If it cannot be read, no new one is
   // made (Meta may already hold the old one) and /register is skipped.
@@ -340,10 +348,15 @@ async function completeSetup(run: Run, setup: Setup): Promise<FinishResult> {
   run.tokenStored = true
   steps.push('persist_token')
 
+  // Before subscribing, so nothing is delivered for a number that may not connect.
+  if (coexistence && !isEsCoexistenceEnabled()) {
+    return failRun(run, 'coexistence_disabled', 'persist')
+  }
+
   // Subscribe the WABA (idempotent).
   let subscribedAt: string
   try {
-    await withTimeout(deps.meta.subscribeWabaToApp({ wabaId, accessToken }), setupTimeout)
+    await limited(deps, deps.meta.subscribeWabaToApp({ wabaId, accessToken }))
     subscribedAt = now().toISOString()
   } catch (err) {
     return failRun(run, 'meta_error', 'subscribe_waba', err)
@@ -362,10 +375,7 @@ async function completeSetup(run: Run, setup: Setup): Promise<FinishResult> {
     }
     if (pin === null) return failRun(run, 'store_error', 'register')
     try {
-      await withTimeout(
-        deps.meta.registerPhoneNumber({ phoneNumberId, accessToken, pin }),
-        setupTimeout,
-      )
+      await limited(deps, deps.meta.registerPhoneNumber({ phoneNumberId, accessToken, pin }))
       registeredAt = now().toISOString()
       steps.push('register')
     } catch (err) {
@@ -373,6 +383,20 @@ async function completeSetup(run: Run, setup: Setup): Promise<FinishResult> {
         // Defensive re-classification (doc 09 §2.2 step 5): this is a
         // coexistence number after all. Do not fail, do not retry /register.
         coexistence = true
+        if (!isEsCoexistenceEnabled()) {
+          // Record the kind, which also clears the PIN, and stop.
+          await quietly(() =>
+            deps.connections.upsertConnection({
+              ...connection,
+              connectionMethod: 'coexistence',
+              coexistence: true,
+              status: 'pending_setup',
+              registeredAt: null,
+              subscribedAppsAt: subscribedAt,
+            }),
+          )
+          return failRun(run, 'coexistence_disabled', 'register')
+        }
       } else {
         return failRun(run, 'meta_error', 'register', err)
       }
@@ -466,7 +490,10 @@ export async function finishEmbeddedSignup(
   // 2. Exchange the single-use code immediately.
   let accessToken: string
   try {
-    ;({ accessToken } = await deps.meta.exchangeCodeForToken({ code: input.code }))
+    ;({ accessToken } = await limited(
+      deps,
+      deps.meta.exchangeCodeForToken({ code: input.code }),
+    ))
   } catch (err) {
     return fail('meta_error', 'exchange_code', err)
   }
@@ -475,7 +502,7 @@ export async function finishEmbeddedSignup(
   // 3. Prove the token is ours and which WABA it is granted on.
   let wabaId: string
   try {
-    const dbg = await deps.meta.debugToken({ inputToken: accessToken })
+    const dbg = await limited(deps, deps.meta.debugToken({ inputToken: accessToken }))
     if (!dbg.isValid) return fail('token_invalid', 'debug_token')
     if (!process.env.META_APP_ID || dbg.appId !== process.env.META_APP_ID.trim()) {
       return fail('wrong_app', 'debug_token')
@@ -503,7 +530,10 @@ export async function finishEmbeddedSignup(
   // 4. The phone id must come from Meta's own list for that WABA.
   let phoneNumberId: string
   try {
-    const numbers = await deps.meta.getWabaPhoneNumberDetails({ wabaId, accessToken })
+    const numbers = await limited(
+      deps,
+      deps.meta.getWabaPhoneNumberDetails({ wabaId, accessToken }),
+    )
     const hint = typeof input.hints?.phoneNumberId === 'string' ? input.hints.phoneNumberId : null
     if (hint) {
       if (!numbers.some((n) => n.id === hint)) return fail('phone_not_under_waba', 'verify_number')

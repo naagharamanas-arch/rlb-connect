@@ -12,6 +12,14 @@ export function isEsConnectEnabled(): boolean {
 }
 
 /**
+ * `ES_COEXISTENCE_ENABLED=1` lets a number that stays on the WhatsApp Business
+ * app finish connecting. Off, such a number stops at `needs_attention`.
+ */
+export function isEsCoexistenceEnabled(): boolean {
+  return process.env.ES_COEXISTENCE_ENABLED === '1'
+}
+
+/**
  * `ES_CONNECT_ACCOUNT_ALLOWLIST` — comma-separated account ids. Empty or unset
  * means nobody. Lets only the owner's own account see the flow before Meta
  * approval. Whitespace and empty entries are ignored.

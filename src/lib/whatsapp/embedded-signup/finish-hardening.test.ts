@@ -28,6 +28,7 @@ const leaky = () => new Error(`boom ${TOKEN} ${CODE} ${PIN}`)
 let logs: Array<ReturnType<typeof vi.spyOn>>
 beforeEach(() => {
   vi.stubEnv('META_APP_ID', APP_ID)
+  vi.stubEnv('ES_COEXISTENCE_ENABLED', '1')
   logs = (['log', 'info', 'warn', 'error', 'debug'] as const).map((m) =>
     vi.spyOn(console, m).mockImplementation(() => undefined),
   )

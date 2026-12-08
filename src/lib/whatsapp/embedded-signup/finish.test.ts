@@ -63,7 +63,10 @@ function noSecrets(value: unknown) {
   expect(s).not.toContain('123456')
 }
 
-beforeEach(() => vi.stubEnv('META_APP_ID', APP_ID))
+beforeEach(() => {
+  vi.stubEnv('META_APP_ID', APP_ID)
+  vi.stubEnv('ES_COEXISTENCE_ENABLED', '1')
+})
 afterEach(() => vi.unstubAllEnvs())
 
 describe('path A (new / Cloud API number)', () => {

@@ -212,6 +212,7 @@ beforeEach(() => {
   __resetRateLimitForTests()
   vi.stubEnv('ES_CONNECT_ENABLED', '1')
   vi.stubEnv('ES_CONNECT_ACCOUNT_ALLOWLIST', 'acct-A, acct-B')
+  vi.stubEnv('ES_COEXISTENCE_ENABLED', '')
   vi.stubEnv('META_APP_ID', APP_ID)
   vi.stubEnv('META_ES_APP_SECRET', ES_SECRET)
   vi.stubEnv('META_ES_CONFIG_ID', CONFIG_ID)
@@ -429,7 +430,38 @@ describe('finish', () => {
     })
   })
 
+  it('with coexistence off, a Business-app number ends needs_attention and never connects', async () => {
+    meta.kind.mockResolvedValue(BIZ_APP)
+    const res = await connect()
+    expect(res.status).toBe(200)
+    expect(res.body).toMatchObject({
+      status: 'needs_attention', reason: 'coexistence_disabled', resumable: true,
+    })
+    const again = await post(resume)
+    expect(again.body).toMatchObject({ status: 'needs_attention', reason: 'coexistence_disabled' })
+    expect(meta.subscribe).not.toHaveBeenCalled()
+    expect(meta.register).not.toHaveBeenCalled()
+    expect(config()).toMatchObject({
+      status: 'disconnected', connection_status: 'needs_attention', coexistence: true,
+      two_step_pin: null, last_registration_error: 'embedded_signup:coexistence_disabled',
+    })
+  })
+
+  it('with coexistence off, Meta refusing /register for a Business-app number does not connect it', async () => {
+    meta.register.mockRejectedValue(new Error('Register is not available for SMB businesses'))
+    const res = await connect()
+    expect(res.body).toMatchObject({ status: 'needs_attention', reason: 'coexistence_disabled' })
+    expect(meta.register).toHaveBeenCalledTimes(1)
+    expect(config()).toMatchObject({
+      status: 'disconnected', connection_status: 'needs_attention', coexistence: true, two_step_pin: null,
+    })
+    await post(resume)
+    expect(meta.register).toHaveBeenCalledTimes(1)
+    expect(config()!.status).toBe('disconnected')
+  })
+
   it('a Business-app number connects as coexistence: never registered, no PIN', async () => {
+    vi.stubEnv('ES_COEXISTENCE_ENABLED', '1')
     meta.kind.mockResolvedValue(BIZ_APP)
     expect((await connect()).body.status).toBe('connected')
     expect(meta.register).not.toHaveBeenCalled()
@@ -452,6 +484,25 @@ describe('finish', () => {
     expect(res.body).toMatchObject({ status: 'needs_attention', reason })
     expect(meta.register).toHaveBeenCalledTimes(registers)
     expect(config()).toMatchObject({ status: 'disconnected', connection_status: 'needs_attention' })
+  })
+
+  it.each([
+    ['the code exchange', () => meta.exchange.mockReturnValue(new Promise(() => {})), 'exchange_code'],
+    ['the token check', () => meta.debug.mockReturnValue(new Promise(() => {})), 'debug_token'],
+    ['the number list', () => meta.numbers.mockReturnValue(new Promise(() => {})), 'verify_number'],
+  ])('a timeout in %s fails the signup and stores nothing', async (_label, hang, step) => {
+    const state = await startState()
+    hang()
+    vi.useFakeTimers()
+    const pending = post(finish, finishBody(state))
+    await vi.advanceTimersByTimeAsync(15_000)
+    const res = await pending
+    expect(res.status).toBe(502)
+    expect(res.body).toMatchObject({ status: 'failed', reason: 'meta_error', step, resumable: false })
+    expect(config()).toBeUndefined()
+    expect(meta.subscribe).not.toHaveBeenCalled()
+    expect(meta.register).not.toHaveBeenCalled()
+    expect(db.tables.whatsapp_signup_sessions[0].status).toBe('failed')
   })
 
   it('a failed code exchange is 502 with Meta ids only, and stores nothing', async () => {
@@ -638,7 +689,45 @@ describe('resume', () => {
     expect(meta.register).toHaveBeenCalledTimes(1)
   })
 
+  it.each([
+    ['subscribe', 'succeeds'],
+    ['subscribe', 'fails'],
+    ['register', 'succeeds'],
+    ['register', 'fails'],
+  ] as const)('is safe after a timed-out %s that later %s', async (call, later) => {
+    const state = await startState()
+    let settle!: () => void
+    const late = new Promise((resolve, reject) => {
+      settle = () =>
+        later === 'succeeds'
+          ? resolve({ success: true, alreadyRegistered: false })
+          : reject(new Error('late failure'))
+    })
+    meta[call].mockReturnValueOnce(late as never)
+
+    vi.useFakeTimers()
+    const pending = post(finish, finishBody(state))
+    await vi.advanceTimersByTimeAsync(15_000)
+    expect((await pending).body).toMatchObject({ status: 'needs_attention', resumable: true })
+    vi.useRealTimers()
+
+    expect((await post(resume)).body.status).toBe('connected')
+    const connected = { ...config() }
+    const writes = db.writes
+
+    // The abandoned call comes back after all: it must change nothing.
+    settle()
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    expect(db.writes).toBe(writes)
+    expect(config()).toEqual(connected)
+
+    const pins = meta.register.mock.calls.map(([args]) => args.pin)
+    expect(pins).toHaveLength(call === 'register' ? 2 : 1)
+    expect(new Set(pins).size).toBe(1)
+  })
+
   it('never registers a row already known as coexistence', async () => {
+    vi.stubEnv('ES_COEXISTENCE_ENABLED', '1')
     meta.kind.mockResolvedValue(BIZ_APP)
     meta.subscribe.mockRejectedValueOnce(new Error('down'))
     await connect()

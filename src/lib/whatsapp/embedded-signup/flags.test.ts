@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
   esConnectAllowlist,
   isAccountAllowlisted,
+  isEsCoexistenceEnabled,
   isEsConnectAllowedFor,
   isEsConnectEnabled,
 } from './flags'
@@ -23,6 +24,15 @@ describe('ES flags', () => {
     }
     vi.stubEnv('ES_CONNECT_ENABLED', '1')
     expect(isEsConnectEnabled()).toBe(true)
+  })
+
+  it('coexistence is off unless exactly "1"', () => {
+    for (const v of ['', '0', 'true', ' 1']) {
+      vi.stubEnv('ES_COEXISTENCE_ENABLED', v)
+      expect(isEsCoexistenceEnabled()).toBe(false)
+    }
+    vi.stubEnv('ES_COEXISTENCE_ENABLED', '1')
+    expect(isEsCoexistenceEnabled()).toBe(true)
   })
 
   it('parses the allowlist, trimming and dropping empties', () => {

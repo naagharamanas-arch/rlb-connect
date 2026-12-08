@@ -70,6 +70,7 @@ const FAILURE_STATUS: Record<FinishFailureReason, number> = {
   already_connected_other_number: 409,
   setup_in_progress: 409,
   nothing_to_resume: 409,
+  coexistence_disabled: 409,
   number_type_unconfirmed: 409,
   test_number: 409,
   token_invalid: 422,
